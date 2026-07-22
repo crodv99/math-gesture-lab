@@ -1,0 +1,16 @@
+name: math-gesture
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - PySide6
+      - pyqtgraph
+      - PyOpenGL
+      - numpy
+      - sympy
+      - opencv-python-headless
+      - mediapipe
+      - pytest
+      - ruff

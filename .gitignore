@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Tests y herramientas
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Entornos
+.venv/
+venv/
+env/
+.conda/
+
+# VS Code
+.vscode/
+
+# Build
+dist/
+build/
+*.egg-info/
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# Variables locales
+.env
+.env.*
+
+# Archivos temporales
+*.log
+*.tmp

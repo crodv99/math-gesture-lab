@@ -1,0 +1,9 @@
+PySide6
+pyqtgraph
+PyOpenGL
+numpy
+sympy
+opencv-python-headless
+mediapipe
+pytest
+ruff
