@@ -1,4 +1,4 @@
-"""Entry point for Math Gesture Lab."""
+"""Entry point for Engilab by Uchitech."""
 
 from app.application import run
 

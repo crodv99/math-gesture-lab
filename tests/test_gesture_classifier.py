@@ -61,16 +61,40 @@ def test_pinch_distance_produces_zoom() -> None:
     assert second.delta_y > 0
 
 
-def test_held_fist_resets_once() -> None:
-    classifier = GestureClassifier(smoothing=1.0, reset_hold_seconds=0.7)
+def test_three_finger_grab_never_produces_camera_zoom() -> None:
+    classifier = GestureClassifier(smoothing=1.0)
+    two_finger_pinch = open_hand()
+    two_finger_pinch[4] = (0.41, 0.20, 0.0)
+    assert classifier.update(two_finger_pinch).name == GestureClassifier.ZOOM
+
+    three_finger_grab = deepcopy(two_finger_pinch)
+    three_finger_grab[12] = (0.42, 0.20, 0.0)
+    command = classifier.update(three_finger_grab)
+
+    assert command.name == GestureClassifier.NONE
+    assert command.delta_y == 0.0
+
+
+def test_closed_fist_resets_once_after_one_second() -> None:
+    classifier = GestureClassifier(smoothing=1.0)
     fist = open_hand()
     for tip, pip in ((4, 3), (8, 6), (12, 10), (16, 14), (20, 18)):
         fist[tip] = fist[pip]
 
     assert classifier.update(fist, timestamp=1.0).name == GestureClassifier.FIST
-    assert classifier.update(fist, timestamp=1.5).name == GestureClassifier.FIST
-    assert classifier.update(fist, timestamp=1.8).name == GestureClassifier.RESET
-    assert classifier.update(fist, timestamp=2.0).name == GestureClassifier.FIST
+    assert classifier.update(fist, timestamp=1.9).name == GestureClassifier.FIST
+    assert classifier.update(fist, timestamp=2.01).name == GestureClassifier.RESET
+    assert classifier.update(fist, timestamp=2.2).name == GestureClassifier.FIST
+
+
+def test_only_pinky_extended_does_not_reset() -> None:
+    classifier = GestureClassifier(smoothing=1.0)
+    pinky_pose = open_hand()
+    for tip, pip in ((4, 3), (8, 6), (12, 10), (16, 14)):
+        pinky_pose[tip] = pinky_pose[pip]
+
+    assert classifier.update(pinky_pose, timestamp=1.0).name == GestureClassifier.NONE
+    assert classifier.update(pinky_pose, timestamp=2.1).name == GestureClassifier.NONE
 
 
 def test_missing_hand_clears_active_state() -> None:

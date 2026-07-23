@@ -1,1 +1,1 @@
-"""Application package for Math Gesture Lab."""
+"""Application package for Engilab by Uchitech."""

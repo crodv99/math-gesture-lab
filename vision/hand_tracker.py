@@ -9,11 +9,14 @@ from typing import Any
 import cv2
 import numpy as np
 
+from interaction.interaction_models import HandCursor, HandId
+
 
 class HandTracker:
     """Wrap classic MediaPipe Hands or the newer Tasks API."""
 
     def __init__(self, model_path: str | Path | None = None) -> None:
+        self._previous_wrists: dict[HandId, np.ndarray] = {}
         try:
             import mediapipe as mp
 
@@ -39,7 +42,7 @@ class HandTracker:
         self._drawing = mp.solutions.drawing_utils
         self._hands = self._hands_module.Hands(
             static_image_mode=False,
-            max_num_hands=1,
+            max_num_hands=2,
             min_detection_confidence=0.55,
             min_tracking_confidence=0.55,
         )
@@ -54,7 +57,7 @@ class HandTracker:
         options = vision.HandLandmarkerOptions(
             base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path)),
             running_mode=vision.RunningMode.VIDEO,
-            num_hands=1,
+            num_hands=2,
             min_hand_detection_confidence=0.55,
             min_hand_presence_confidence=0.55,
             min_tracking_confidence=0.55,
@@ -67,32 +70,47 @@ class HandTracker:
     def process(
         self, frame_bgr: np.ndarray
     ) -> tuple[np.ndarray, list[tuple[float, float, float]], bool]:
-        """Return an annotated BGR frame, normalized landmarks, and status."""
+        """Compatibility API returning the first stable hand only."""
+        annotated, hands, detected = self.process_hands(frame_bgr)
+        landmarks = list(hands[0].landmarks) if hands else []
+        return annotated, landmarks, detected
+
+    def process_hands(
+        self, frame_bgr: np.ndarray
+    ) -> tuple[np.ndarray, list[HandCursor], bool]:
+        """Return annotated frame and up to two temporally stable hand cursors."""
         if self._backend == "classic":
-            annotated, landmarks = self._process_classic(frame_bgr)
+            annotated, raw_hands = self._process_classic(frame_bgr)
         else:
-            annotated, landmarks = self._process_tasks(frame_bgr)
-        return annotated, landmarks, bool(landmarks)
+            annotated, raw_hands = self._process_tasks(frame_bgr)
+        hands = self._assign_stable_ids(raw_hands)
+        return annotated, hands, bool(hands)
 
     def _process_classic(
         self, frame_bgr: np.ndarray
-    ) -> tuple[np.ndarray, list[tuple[float, float, float]]]:
+    ) -> tuple[np.ndarray, list[tuple[list[tuple[float, float, float]], str, float]]]:
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         rgb.flags.writeable = False
         results: Any = self._hands.process(rgb)
         annotated = frame_bgr.copy()
-        landmarks: list[tuple[float, float, float]] = []
+        raw_hands: list[tuple[list[tuple[float, float, float]], str, float]] = []
         if results.multi_hand_landmarks:
-            hand = results.multi_hand_landmarks[0]
-            landmarks = [(point.x, point.y, point.z) for point in hand.landmark]
-            self._drawing.draw_landmarks(
-                annotated, hand, self._hands_module.HAND_CONNECTIONS
-            )
-        return annotated, landmarks
+            handedness = results.multi_handedness or []
+            for index, hand in enumerate(results.multi_hand_landmarks[:2]):
+                label, score = "", 0.0
+                if index < len(handedness):
+                    classification = handedness[index].classification[0]
+                    label, score = classification.label, classification.score
+                landmarks = [(point.x, point.y, point.z) for point in hand.landmark]
+                raw_hands.append((landmarks, label, float(score)))
+                self._drawing.draw_landmarks(
+                    annotated, hand, self._hands_module.HAND_CONNECTIONS
+                )
+        return annotated, raw_hands
 
     def _process_tasks(
         self, frame_bgr: np.ndarray
-    ) -> tuple[np.ndarray, list[tuple[float, float, float]]]:
+    ) -> tuple[np.ndarray, list[tuple[list[tuple[float, float, float]], str, float]]]:
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
         timestamp = max(
@@ -102,12 +120,51 @@ class HandTracker:
         self._last_timestamp = timestamp
         results = self._hands.detect_for_video(image, timestamp)
         annotated = frame_bgr.copy()
-        landmarks: list[tuple[float, float, float]] = []
+        raw_hands: list[tuple[list[tuple[float, float, float]], str, float]] = []
         if results.hand_landmarks:
-            hand = results.hand_landmarks[0]
-            landmarks = [(point.x, point.y, point.z) for point in hand]
-            self._draw_tasks_landmarks(annotated, landmarks)
-        return annotated, landmarks
+            for index, hand in enumerate(results.hand_landmarks[:2]):
+                label, score = "", 0.0
+                if index < len(results.handedness) and results.handedness[index]:
+                    category = results.handedness[index][0]
+                    label = category.category_name or category.display_name or ""
+                    score = float(category.score or 0.0)
+                landmarks = [(point.x, point.y, point.z) for point in hand]
+                raw_hands.append((landmarks, label, score))
+                self._draw_tasks_landmarks(annotated, landmarks)
+        return annotated, raw_hands
+
+    def _assign_stable_ids(
+        self,
+        raw_hands: list[tuple[list[tuple[float, float, float]], str, float]],
+    ) -> list[HandCursor]:
+        """Prefer temporal wrist continuity over a single handedness frame."""
+        if not raw_hands:
+            self._previous_wrists.clear()
+            return []
+        available = set(HandId)
+        assigned: list[HandCursor] = []
+        ordered = sorted(raw_hands, key=lambda item: item[0][0][0])
+        for landmarks, label, score in ordered:
+            wrist = np.asarray(landmarks[0][:2])
+            candidates = [hand for hand in available if hand in self._previous_wrists]
+            if candidates:
+                hand_id = min(
+                    candidates,
+                    key=lambda hand: float(
+                        np.linalg.norm(wrist - self._previous_wrists[hand])
+                    ),
+                )
+            else:
+                suggested = HandId.LEFT if label.upper() == "LEFT" else HandId.RIGHT
+                if suggested not in available:
+                    suggested = min(available, key=lambda hand: hand.value)
+                hand_id = suggested
+            available.remove(hand_id)
+            self._previous_wrists[hand_id] = wrist
+            assigned.append(HandCursor.from_landmarks(hand_id, landmarks, score))
+        for missing in set(HandId) - {hand.hand_id for hand in assigned}:
+            self._previous_wrists.pop(missing, None)
+        return assigned
 
     def _draw_tasks_landmarks(
         self, frame: np.ndarray, landmarks: list[tuple[float, float, float]]

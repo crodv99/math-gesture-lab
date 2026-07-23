@@ -27,7 +27,7 @@ class GestureClassifier:
     NONE = "none"
 
     def __init__(
-        self, smoothing: float = 0.42, reset_hold_seconds: float = 0.7
+        self, smoothing: float = 0.42, reset_hold_seconds: float = 1.0
     ) -> None:
         self._smoothing = smoothing
         self._reset_hold_seconds = reset_hold_seconds
@@ -64,15 +64,24 @@ class GestureClassifier:
         )
         extended = self._extended_fingers(points)
         pinch_ratio = float(np.linalg.norm(points[4, :2] - points[8, :2])) / palm_scale
+        three_finger_distances = (
+            np.linalg.norm(points[4, :2] - points[8, :2]),
+            np.linalg.norm(points[4, :2] - points[12, :2]),
+            np.linalg.norm(points[8, :2] - points[12, :2]),
+        )
+        three_finger_grab = max(three_finger_distances) / palm_scale <= 0.50
 
+        closed_fist = extended == [False, False, False, False, False]
+        if closed_fist:
+            return self._reset_pose_command(now)
+        if three_finger_grab:
+            self._transition_to(self.NONE)
+            return GestureCommand(self.NONE)
         if pinch_ratio < 0.55 and sum(extended[1:]) >= 2:
             return self._zoom_command(pinch_ratio)
         if sum(extended) >= 4:
             palm_center = np.mean(points[[0, 5, 9, 13, 17], :2], axis=0)
             return self._rotation_command(palm_center)
-        if sum(extended) <= 1:
-            return self._fist_command(now)
-
         self._transition_to(self.NONE)
         return GestureCommand(self.NONE)
 
@@ -112,7 +121,7 @@ class GestureClassifier:
         self._last_pinch_ratio = pinch_ratio
         return GestureCommand(self.ZOOM, 0.0, delta)
 
-    def _fist_command(self, now: float) -> GestureCommand:
+    def _reset_pose_command(self, now: float) -> GestureCommand:
         if self._active_gesture != self.FIST:
             self._transition_to(self.FIST)
             self._fist_started_at = now
